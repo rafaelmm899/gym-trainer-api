@@ -30,3 +30,17 @@ it('denies viewing another users routine', function () {
 
     expect((new RoutinePolicy)->view($user, $routine))->toBeFalse();
 });
+
+// manual-routine-spec.md TC-22
+it('lets only the owner update a routine', function () {
+    $owner = new User;
+    $owner->id = 1;
+    $stranger = new User;
+    $stranger->id = 2;
+
+    $routine = new Routine;
+    $routine->user_id = 1;
+
+    expect((new RoutinePolicy)->update($owner, $routine))->toBeTrue()
+        ->and((new RoutinePolicy)->update($stranger, $routine))->toBeFalse();
+});

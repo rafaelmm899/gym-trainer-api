@@ -57,7 +57,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  *
  * @mixin \Eloquent
  */
-#[Fillable(['name', 'goal', 'hint', 'status'])]
+#[Fillable(['name', 'goal', 'hint', 'status', 'days_per_cycle'])]
 class Routine extends Model
 {
     /** @use HasFactory<RoutineFactory> */
@@ -146,5 +146,16 @@ class Routine extends Model
     public function trainingSessions(): HasMany
     {
         return $this->hasMany(TrainingSession::class);
+    }
+
+    /**
+     * Loads the current cycle with its days and exercises, plus the read-only
+     * `is_completed` / `has_logged_sets` flags, in a constant number of queries.
+     */
+    public function loadCurrentCycle(): static
+    {
+        $this->load('cycle')->cycle?->loadDays();
+
+        return $this;
     }
 }

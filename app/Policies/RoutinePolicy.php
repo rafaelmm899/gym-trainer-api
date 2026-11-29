@@ -5,6 +5,7 @@ namespace App\Policies;
 use App\Exceptions\Cycle\RoutineNotActiveException;
 use App\Models\Routine;
 use App\Models\User;
+use App\Services\Routine\RoutineEditService;
 
 class RoutinePolicy
 {
@@ -27,6 +28,16 @@ class RoutinePolicy
      * this check, a foreign one a 403 here.
      */
     public function view(User $user, Routine $routine): bool
+    {
+        return $routine->user_id === $user->id;
+    }
+
+    /**
+     * Only the owner may edit a routine. Whether it is still `active` and has a
+     * cycle to edit is a business guard ({@see RoutineEditService}), not an
+     * authorization concern.
+     */
+    public function update(User $user, Routine $routine): bool
     {
         return $routine->user_id === $user->id;
     }

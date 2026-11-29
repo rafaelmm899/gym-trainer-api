@@ -140,8 +140,15 @@ lo periférico (edición de rutina, históricos, progreso) queda para después.
 - Registro / login / logout, perfil de atleta.
 - **Varias rutinas por usuario** (una `active` a la vez): crear con `name` +
   `goal`. La anterior se archiva automáticamente y para siempre al crear/activar
-  otra. En v1 la rutina no se edita después de crearla.
-- Cada rutina con ciclos semanales (5 días fijos en v1) generados por IA con hint
+  otra. La rutina se puede armar **a mano** (sin IA, de 1 a 7 días, eligiendo
+  los ejercicios del catálogo) o generar con IA, y mientras está `active` se
+  **edita completa**: nombre, objetivo y los ejercicios de los días pendientes
+  del ciclo activo (agregar, quitar, reordenar, cambiar la prescripción o
+  cambiar un ejercicio por otro). Los días son fijos al editar, un día
+  completado no se toca y la carga objetivo la progresa la IA (no se edita a
+  mano). Una rutina `archived` sigue siendo de solo lectura.
+- Cada rutina con ciclos semanales (5 días en las generadas por IA, de 1 a 7 en las
+  manuales) generados por IA con hint
   opcional: el **primer ciclo** se genera **síncrono** al crear la rutina y elige
   los ejercicios; el **ciclo N+1** se genera bajo demanda, también **síncrono**,
   conservando los ejercicios y progresando solo series/reps/peso/RPE/descanso.
@@ -155,20 +162,21 @@ lo periférico (edición de rutina, históricos, progreso) queda para después.
 
 **Fuera de la v1:**
 
-- Renombrar o editar el `goal` de una rutina mientras está `active` (en v1 se crea
-  con `name` + `goal` y no se toca hasta generar otra).
+- Agregar, quitar o reordenar los **días** de una rutina ya creada (al editar, la
+  estructura de días es fija; solo cambian los ejercicios de cada día).
 - Endpoint de lectura de una rutina `archived` en detalle / solo lectura (el
   historial se conserva en la base, pero no hay endpoint dedicado en v1).
-- Revisar / editar / descartar un ciclo antes de confirmarlo (en v1 el ciclo nace
-  `active`; `draft` queda reservado para esto a futuro).
+- Revisar / descartar un ciclo antes de confirmarlo (en v1 el ciclo nace `active`;
+  `draft` queda reservado para esto a futuro). Lo que sí se puede es editar los
+  ejercicios del ciclo `active` (ver Terminología → Rutina).
 - Validación del ritmo de generación de ciclos (en v1 el N+1 se puede pedir en
   cualquier momento; si la semana en curso no está completa, queda `incomplete`).
 - Listar el historial de ciclos de una rutina.
 - Listar el historial de sesiones.
 - Endpoints de progreso: resumen (volumen semanal, PRs, adherencia) y series por
   ejercicio para gráficos (peso, volumen, e1RM en el tiempo).
-- `days_per_cycle` configurable por el usuario (queda fijo en 5; el campo existe en
-  la rutina pero no se expone para editar).
+- Cambiar `days_per_cycle` de una rutina ya creada. Solo se elige al crear una
+  rutina manual (de 1 a 7); la generada por IA queda en 5.
 - Notificaciones / recordatorios push.
 - Regeneración automática por scheduler (todo es bajo demanda).
 - Reglas de deload automáticas fuera de lo que decida la IA.
@@ -185,8 +193,8 @@ lo periférico (edición de rutina, históricos, progreso) queda para después.
 - Equipo disponible: **gimnasio completo** (no hay campo estructurado; si aplica,
   el usuario lo aclara en `notes`).
 - Unidades: **kilogramos**.
-- Un ciclo = **1 semana = 5 días** en v1 (`days_per_cycle` en la rutina, no
-  editable todavía).
+- Un ciclo = **1 semana**: 5 días en una rutina generada por IA y de 1 a 7 en una
+  manual (`days_per_cycle` en la rutina, fijo una vez creada).
 - El usuario puede tener varias rutinas, pero **exactamente una `active`** a la vez;
   crear/activar otra archiva la anterior **de forma permanente** (no reactivable,
   no editable, historial visible en solo lectura). Archivar nunca es una acción

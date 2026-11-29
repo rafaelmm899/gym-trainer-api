@@ -49,8 +49,8 @@ propagates to every later cycle with no change to the planner.
   `ExerciseRecommendation` for it when it no longer appears anywhere in the
   edited cycle.
 - Business guards as `DomainException`s thrown from a Service, evaluated in the
-  fixed order of §2.1: archived routine, no active cycle, day not in the active
-  cycle, day missing from the payload, exercise not in its day, duplicate
+  fixed order of §2.1: archived routine, next cycle being generated, no active
+  cycle, day not in the active cycle, day missing from the payload, exercise not in its day, duplicate
   exercise in a day, and completed day changed.
 - Removing or swapping an exercise that already has logged sets keeps the
   history: `SetLog` rows survive with their `exercise_id`; `day_exercise_id`
@@ -107,7 +107,10 @@ Both endpoints answer with `RoutineResource` carrying
 `GET /api/v1/routines/{routine}`, which gains two read-only booleans:
 `cycle.days[].is_completed` (a `completed` session exists for that day) and
 `cycle.days[].exercises[].has_logged_sets` (at least one `SetLog` points at that
-exercise slot).
+exercise slot). They are present wherever the routine is loaded through
+`Routine::loadCurrentCycle()` (`GET /routines/{routine}`, create, update) and
+absent from other responses that embed a cycle. `target_weight_kg` is now `null`
+(not `0`) when a slot has no load.
 
 Request body (shared shape; `PUT` adds the `id` fields):
 
@@ -150,7 +153,7 @@ new one `null`.
 | Method | Path | Auth | Request | Response | Status codes |
 |---|---|---|---|---|---|
 | POST | `/api/v1/routines/manual` | `auth:sanctum` + `RoutinePolicy::create` (via the Form Request) | The shape above without any `id`; `days_per_cycle` 1–7 and `days` of exactly that length | `RoutineResource` (`status: active`, `days_per_cycle` = number of days, `cycle.status: active`) | `201` · `401` · `409 PROFILE_INCOMPLETE` · `422 VALIDATION_EXCEPTION` · `422 DUPLICATE_DAY_EXERCISE` |
-| PUT | `/api/v1/routines/{routine}` | `auth:sanctum` + `RoutinePolicy::update` (via the Form Request) | The shape above with `days[].id` required for every day of the active cycle and `exercises[].id` optional | `RoutineResource` with the edited active cycle | `200` · `401` · `403` · `404` · `409 ROUTINE_ARCHIVED` · `422 ROUTINE_HAS_NO_ACTIVE_CYCLE` (existing exception, kept as is) · `409 CYCLE_DAY_ALREADY_COMPLETED` · `422 VALIDATION_EXCEPTION` · `422 CYCLE_DAY_NOT_IN_ACTIVE_CYCLE` · `422 ROUTINE_DAYS_MISMATCH` · `422 DAY_EXERCISE_NOT_IN_DAY` · `422 DUPLICATE_DAY_EXERCISE` |
+| PUT | `/api/v1/routines/{routine}` | `auth:sanctum` + `RoutinePolicy::update` (via the Form Request) | The shape above with `days[].id` required for every day of the active cycle and `exercises[].id` optional | `RoutineResource` with the edited active cycle | `200` · `401` · `403` · `404` · `409 ROUTINE_ARCHIVED` · `409 CYCLE_GENERATION_IN_PROGRESS` · `422 ROUTINE_HAS_NO_ACTIVE_CYCLE` (existing exception, kept as is) · `409 CYCLE_DAY_ALREADY_COMPLETED` · `422 VALIDATION_EXCEPTION` · `422 CYCLE_DAY_NOT_IN_ACTIVE_CYCLE` · `422 ROUTINE_DAYS_MISMATCH` · `422 DAY_EXERCISE_NOT_IN_DAY` · `422 DUPLICATE_DAY_EXERCISE` |
 
 The routes are registered `->whereUuid('routine')`; `PUT` is gated by the Form
 Request's `authorize()`, which delegates to the Policy.
@@ -189,13 +192,16 @@ link, and the open session keeps running.
 breaks several rules):
 
 1. Routine archived → `409 ROUTINE_ARCHIVED`.
-2. No active cycle → `422 ROUTINE_HAS_NO_ACTIVE_CYCLE`.
-3. A day id outside the active cycle → `422 CYCLE_DAY_NOT_IN_ACTIVE_CYCLE`;
+2. The next cycle is being generated → `409 CYCLE_GENERATION_IN_PROGRESS`. The
+   outgoing cycle stays `active` while its clone is generated, so an edit now
+   would never reach cycle N+1.
+3. No active cycle → `422 ROUTINE_HAS_NO_ACTIVE_CYCLE`.
+4. A day id outside the active cycle → `422 CYCLE_DAY_NOT_IN_ACTIVE_CYCLE`;
    an active-cycle day missing from the payload → `422 ROUTINE_DAYS_MISMATCH`.
-4. An exercise `id` that belongs to another day → `422 DAY_EXERCISE_NOT_IN_DAY`.
-5. The same catalogue exercise twice in a day (after adds and swaps) → `422
+5. An exercise `id` that belongs to another day → `422 DAY_EXERCISE_NOT_IN_DAY`.
+6. The same catalogue exercise twice in a day (after adds and swaps) → `422
    DUPLICATE_DAY_EXERCISE`.
-6. A completed day that differs from what is stored → `409
+7. A completed day that differs from what is stored → `409
    CYCLE_DAY_ALREADY_COMPLETED`.
 
 Shape errors (Form Request) always come first, as `422 VALIDATION_EXCEPTION`.
@@ -281,12 +287,12 @@ constants, not config.
 
 *Every test case below runs as a Feature test through its endpoint, except TC-3
 and TC-29, which are also covered by Service unit tests. Feature tests live under
-`tests/Feature/Routine/` (one file per endpoint); Service unit tests under
-`tests/Unit/Routine/` cover the guard order, the diff, the order offset and the
+`tests/Feature/Routine/` (one file per endpoint); Service tests (Feature, because they need the database; plain unit tests only for
+the policy and the exceptions) cover the guard order, the diff, the order offset and the
 recommendation cleanup directly, without HTTP. No AI provider is ever called — the
 suite asserts the agents are never invoked on these paths. Cycle generation in
-TC-26/27 goes through `POST /api/v1/routines/{routine}/cycles` with the fake
-progression agent.*
+TC-26/27 goes through `POST /api/v1/routines/{routine}/cycles` (which answers `202`;
+the queue is `sync` in tests) with the fake progression agent.*
 
 **TC-1:** Create a manual routine
 - **Given:** an authenticated user with a complete athlete profile and 3 catalogue exercises
@@ -366,10 +372,10 @@ progression agent.*
 - **When:** `PUT`
 - **Expect:** `409 ROUTINE_ARCHIVED`; nothing changed.
 
-**TC-17:** Routine without an active cycle
-- **Given:** an active routine whose latest cycle is `generating`
+**TC-17:** The next cycle is being generated, or there is no active cycle
+- **Given:** an active routine whose next cycle is `generating` (its outgoing cycle still `active`), and separately a routine with no `active` cycle
 - **When:** `PUT`
-- **Expect:** `422 ROUTINE_HAS_NO_ACTIVE_CYCLE`.
+- **Expect:** `409 CYCLE_GENERATION_IN_PROGRESS` for the first; `422 ROUTINE_HAS_NO_ACTIVE_CYCLE` for the second.
 
 **TC-18:** Completed day cannot change
 - **Given:** a day with a `completed` session
@@ -415,7 +421,7 @@ progression agent.*
 **TC-26:** Next cycle starts from the edited day
 - **Given:** a routine whose day 1 was edited through `PUT` (an exercise added, one swapped)
 - **When:** `POST /api/v1/routines/{routine}/cycles` with the fake progression agent
-- **Expect:** `201`; cycle 2's day 1 contains the edited exercises in the edited order; `CyclePlannerService` is unchanged.
+- **Expect:** `202`; the new cycle's day 1 contains the edited exercises in the edited order; `CyclePlannerService` is unchanged.
 
 **TC-27:** Manual routines with a non-5 day count generate a next cycle
 - **Given:** one manual routine with 3 days and one with 7 days

@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\Cycle\CycleStatus;
+use App\Enums\Session\SessionStatus;
 use App\Models\Concerns\HasPublicUuid;
 use Carbon\CarbonImmutable;
 use Database\Factories\CycleFactory;
@@ -85,5 +86,20 @@ class Cycle extends Model
     public function cycleDays(): HasMany
     {
         return $this->hasMany(CycleDay::class)->orderBy('order');
+    }
+
+    /**
+     * Loads the days and their exercises, plus the read-only `is_completed` /
+     * `has_logged_sets` flags, in a constant number of queries.
+     */
+    public function loadDays(): static
+    {
+        return $this->load([
+            'cycleDays' => fn ($days) => $days->withExists([
+                'trainingSessions as is_completed' => fn ($sessions) => $sessions->where('status', SessionStatus::Completed),
+            ]),
+            'cycleDays.dayExercises' => fn ($slots) => $slots->withExists('setLogs as has_logged_sets'),
+            'cycleDays.dayExercises.exercise',
+        ]);
     }
 }
