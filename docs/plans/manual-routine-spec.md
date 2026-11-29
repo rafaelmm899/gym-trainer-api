@@ -104,7 +104,10 @@ propagates to every later cycle with no change to the planner.
 
 Both endpoints answer with `RoutineResource` carrying
 `cycle.cycleDays.dayExercises.exercise`, the same shape as
-`GET /api/v1/routines/{routine}`.
+`GET /api/v1/routines/{routine}`, which gains two read-only booleans:
+`cycle.days[].is_completed` (a `completed` session exists for that day) and
+`cycle.days[].exercises[].has_logged_sets` (at least one `SetLog` points at that
+exercise slot).
 
 Request body (shared shape; `PUT` adds the `id` fields):
 
@@ -276,8 +279,11 @@ constants, not config.
 
 ## 8. Test Cases
 
-*Feature tests under `tests/Feature/Routine/` (one file per endpoint) plus
-`tests/Unit/Routine/` for the Services. No AI provider is ever called — the
+*Every test case below runs as a Feature test through its endpoint, except TC-3
+and TC-29, which are also covered by Service unit tests. Feature tests live under
+`tests/Feature/Routine/` (one file per endpoint); Service unit tests under
+`tests/Unit/Routine/` cover the guard order, the diff, the order offset and the
+recommendation cleanup directly, without HTTP. No AI provider is ever called — the
 suite asserts the agents are never invoked on these paths. Cycle generation in
 TC-26/27 goes through `POST /api/v1/routines/{routine}/cycles` with the fake
 progression agent.*
@@ -348,12 +354,12 @@ progression agent.*
 **TC-14:** Swap an exercise for another catalogue exercise
 - **Given:** a pending day whose slot has `id` X for exercise A
 - **When:** `PUT` with `id` X and `exercise_id` of exercise B
-- **Expect:** X is deleted; a new row for B exists at the same position with a new uuid, empty `rationale` and null `target_rpe`.
+- **Expect:** X is deleted; a new row for B exists at the same position with a new uuid, empty `rationale`, null `target_weight_kg` and null `target_rpe`.
 
 **TC-15:** History survives a removal or swap
 - **Given:** a pending day with an `in_progress` session that logged sets on slot X (exercise A)
 - **When:** the slot is removed (and, in a second case, swapped) through `PUT`
-- **Expect:** `200`; every `SetLog` still exists with its original `exercise_id`; `day_exercise_id` is null; the session is still `in_progress`; the exercise's history endpoint still returns the sets.
+- **Expect:** `200`; every `SetLog` of that slot still exists with its original `exercise_id` and `day_exercise_id` null; the session is still `in_progress`.
 
 **TC-16:** Archived routine is read-only
 - **Given:** an archived routine
@@ -397,8 +403,8 @@ progression agent.*
 - **Expect:** the archived routine answers `409 ROUTINE_ARCHIVED` (not `ROUTINE_HAS_NO_ACTIVE_CYCLE`); the second answers `422 ROUTINE_DAYS_MISMATCH` (not `DUPLICATE_DAY_EXERCISE`).
 
 **TC-24:** Editing a logged slot in place keeps its link
-- **Given:** a pending day with an `in_progress` session that logged sets on slot X
-- **When:** `PUT` only changes X's `sets` and moves it to another position
+- **Given:** a pending day with exercises X and Y (in that order) and an `in_progress` session that logged sets on X
+- **When:** `PUT` only changes X's `sets` and lists Y before X
 - **Expect:** `200`; X keeps its uuid and the sets keep `day_exercise_id = X`.
 
 **TC-25:** Recommendations of removed exercises
@@ -458,7 +464,7 @@ progression agent.*
 | Row identity | Days/exercises identified by public uuid; array order = `order` | Matches existing route-binding and resource conventions; no client-side numbering. |
 | `order` uniqueness | Delete removed rows, offset survivors by +1000, then write final 1..n | `unique(cycle_day_id, order)` forbids intermediate duplicates during reorder; `set_logs.day_exercise_id` is `nullOnDelete`, which is what keeps history on delete. |
 | Derived/empty fields | `focus_muscle_groups` derived from exercises' `primary_muscle_group`; `rationale` `''`; `target_rpe` null for new rows | These columns are NOT NULL / AI-written; the user does not author them. |
-| Plan persistence on create | Build a `CyclePlanData` with `exerciseId` set and reuse `CycleDraftService::persist()` | The same writer as the AI path; no second way to insert days and exercises. |
+| Plan persistence on create | Build a `CyclePlanData` with `exerciseId` set, `split_rationale` an empty string and each day's `rationale` empty, and reuse `CycleDraftService::persist()`. The Action creates the routine with `days_per_cycle` taken from the payload | The same writer as the AI path; no second way to insert days and exercises. `split_rationale` is an AI explanation a manual routine does not have. |
 | Layers | `StoreManualRoutineController`/`UpdateRoutineController` → `RoutineManualCreateAction`/`RoutineUpdateAction` (transaction) → `ManualRoutinePlanService` (payload → plan, focus derivation), `RoutineEditService` (guards + diff), `RoutineActivationService` (archive current active) → `RoutineResource` | Matches the pipeline in `CLAUDE.md`; guards are `DomainException`s thrown from Services. |
 | New exceptions | `Exceptions/Routine/`: `RoutineArchivedException` (`ROUTINE_ARCHIVED`, 409), `RoutineDaysMismatchException` (422), `DuplicateDayExerciseException` (422), `DayExerciseNotInDayException` (422). Reused as is: `Cycle\RoutineHasNoActiveCycleException` (422), `Cycle\CycleDayNotInActiveCycleException` (422), `Session\CycleDayAlreadyCompletedException` (409) | Business rules, not validation rules; reuse where the meaning is identical. `Cycle\RoutineNotActiveException` is not reused: its message is about generating a cycle, so a dedicated archived-routine exception gives an accurate message. |
 | Guard order | State guards before structure guards, in the order listed in §2.1 | Confirmed: an archived routine has no active cycle, so checking state first keeps `ROUTINE_ARCHIVED` as its answer; the order also makes multi-error payloads deterministic. |
@@ -479,13 +485,13 @@ progression agent.*
 
 | # | Task | Definition of Done |
 |---|---|---|
-| 1 | Extract `RoutineActivationService::archiveCurrentActive()` and use it in `RoutineCreateAction` | `StoreRoutineTest` and `RoutineCreateActionTest` pass unchanged; unit test for the service (TC-29). |
+| 1 | Extract `RoutineActivationService::archiveCurrentActive()` and use it in `RoutineCreateAction` | `StoreRoutineTest` and `RoutineCreateActionTest` pass unchanged; a unit test for the service archives the active routine. (TC-29's manual-endpoint half runs in task 4.) |
 | 2 | Create the four new `DomainException`s | A unit test per exception asserts its `errorCode` and status: `ROUTINE_ARCHIVED` 409, `ROUTINE_DAYS_MISMATCH` 422, `DUPLICATE_DAY_EXERCISE` 422, `DAY_EXERCISE_NOT_IN_DAY` 422. |
-| 3 | `ManualRoutineData` (+ day/exercise DTOs) and `ManualRoutinePlanService` | Unit tests: payload → `CyclePlanData`, focus derivation, duplicate rejection (TC-3, TC-5). |
-| 4 | `StoreManualRoutineRequest`, `RoutineManualCreateAction`, `StoreManualRoutineController`, route `routines.manual.store` | TC-1, TC-2, TC-4, TC-5, TC-6, TC-7, TC-8 (create cases) and TC-13 (create case) green. |
+| 3 | `ManualRoutineData` (+ day/exercise DTOs) and `ManualRoutinePlanService` | Service unit tests: payload → `CyclePlanData`, focus derivation, duplicate rejection (the unit-level cases of TC-3 and TC-5). |
+| 4 | `StoreManualRoutineRequest`, `RoutineManualCreateAction`, `StoreManualRoutineController`, route `routines.manual.store` | Feature tests TC-1 to TC-8 (create cases), TC-13 (create case) and TC-29 green. |
 | 5 | `RoutinePolicy::update` | Policy unit test: the owner is allowed and another user is denied. |
-| 6 | `RoutineEditService` (guards in §2.1 order, diff, order offset, focus recompute, completed-day comparison, recommendation cleanup) | Unit tests for TC-10 to TC-15, TC-18 to TC-21, TC-23, TC-24 and TC-25 green. |
-| 7 | `UpdateRoutineRequest`, `RoutineUpdateAction` (with `lockForUpdate`, see §9), `UpdateRoutineController`, route `routines.update` | Feature tests TC-6, TC-8 (update case), TC-9, TC-13 (update cases), TC-16, TC-17, TC-22 and TC-28 green; the Action contains the `lockForUpdate` call. |
+| 6 | `RoutineEditService` (guards in §2.1 order, diff, order offset, focus recompute, completed-day comparison, recommendation cleanup) | Service unit tests, called directly: each guard throws its exception, the first failing guard in §2.1 order wins, a reorder never violates `unique(cycle_day_id, order)`, and the recommendation is deleted only when the exercise leaves the whole cycle. |
+| 7 | `UpdateRoutineRequest`, `RoutineUpdateAction` (with `lockForUpdate`, see §9), `UpdateRoutineController`, route `routines.update` | Feature tests TC-6, TC-8 (update case), TC-9 to TC-25 (update cases) and TC-28 green; the Action contains the `lockForUpdate` call. |
 | 8 | Cycle propagation and AI-loop tests | TC-26, TC-27 and TC-32 green with `CyclePlannerService`, `CycleProgressionAgent` and `SessionAnalyzeAction` untouched (`git diff` shows no change to them). |
 | 9 | `is_completed` / `has_logged_sets` on the cycle resources | TC-30 green; existing resource tests still pass. |
 | 10 | Update `docs/product-context.md` | The lines saying the routine/cycle is not editable (~143 and ~162), the archive line (~21) and the out-of-v1 line (~158) now describe the editable scope; searching the file for "no se edita" finds nothing stale. |
