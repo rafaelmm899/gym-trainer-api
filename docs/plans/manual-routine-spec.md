@@ -48,9 +48,10 @@ propagates to every later cycle with no change to the planner.
 - Removing or swapping an exercise also deletes the routine's `active`
   `ExerciseRecommendation` for it when it no longer appears anywhere in the
   edited cycle.
-- Business guards as `DomainException`s thrown from a Service: archived routine,
-  no active cycle, day not in the active cycle, day missing from the payload,
-  completed day changed, exercise not in its day, duplicate exercise in a day.
+- Business guards as `DomainException`s thrown from a Service, evaluated in the
+  fixed order of §2.1: archived routine, no active cycle, day not in the active
+  cycle, day missing from the payload, exercise not in its day, duplicate
+  exercise in a day, and completed day changed.
 - Removing or swapping an exercise that already has logged sets keeps the
   history: `SetLog` rows survive with their `exercise_id`; `day_exercise_id`
   becomes `null` (`nullOnDelete`).
@@ -65,8 +66,8 @@ propagates to every later cycle with no change to the planner.
   and the editable scope).
 
 **Out of scope:**
-- Adding, removing or reordering **days** on edit; creating a routine with a
-  more than 7 days (the AI planner stays at exactly 5).
+- Adding, removing or reordering **days** on edit; creating a routine with more
+  than 7 days (the AI planner stays at exactly 5).
 - An archive endpoint and a delete endpoint: archiving stays an implicit effect
   of creating another routine (permanent, read-only); there is no deletion.
 - Editing `hint`, `rationale`, `target_rpe` or `focus_muscle_groups` directly
@@ -74,7 +75,9 @@ propagates to every later cycle with no change to the planner.
 - Editing a completed day or an archived routine.
 - A new `routine`/`cycle` template table, new migrations, new config or env
   vars.
-- Changes to `CyclePlannerService`, the agents or `POST /routines`.
+- Changes to `CyclePlannerService` or the agents, and any behavior change to
+  `POST /routines` (its code is only refactored to call
+  `RoutineActivationService`).
 - Creating catalogue exercises (the user picks existing ones;
   `GET /exercises` already lists them).
 - The SPA (separate repository): the day-editing screen, the exercise picker
@@ -133,7 +136,7 @@ field is optional and, when present, must equal the active cycle's day count
 | Method | Path | Auth | Request | Response | Status codes |
 |---|---|---|---|---|---|
 | POST | `/api/v1/routines/manual` | `auth:sanctum` + `RoutinePolicy::create` (via the Form Request) | The shape above without any `id`; `days_per_cycle` 1–7 and `days` of exactly that length | `RoutineResource` (`status: active`, `days_per_cycle` = number of days, `cycle.status: active`) | `201` · `401` · `409 PROFILE_INCOMPLETE` · `422 VALIDATION_EXCEPTION` · `422 DUPLICATE_DAY_EXERCISE` |
-| PUT | `/api/v1/routines/{routine}` | `auth:sanctum` + `RoutinePolicy::update` (via the Form Request) | The shape above with `days[].id` required for every day of the active cycle and `exercises[].id` optional | `RoutineResource` with the edited active cycle | `200` · `401` · `403` · `404` · `409 ROUTINE_NOT_ACTIVE` · `422 ROUTINE_HAS_NO_ACTIVE_CYCLE` (existing exception, kept as is) · `409 CYCLE_DAY_ALREADY_COMPLETED` · `422 VALIDATION_EXCEPTION` · `422 CYCLE_DAY_NOT_IN_ACTIVE_CYCLE` · `422 ROUTINE_DAYS_MISMATCH` · `422 DAY_EXERCISE_NOT_IN_DAY` · `422 DUPLICATE_DAY_EXERCISE` |
+| PUT | `/api/v1/routines/{routine}` | `auth:sanctum` + `RoutinePolicy::update` (via the Form Request) | The shape above with `days[].id` required for every day of the active cycle and `exercises[].id` optional | `RoutineResource` with the edited active cycle | `200` · `401` · `403` · `404` · `409 ROUTINE_ARCHIVED` · `422 ROUTINE_HAS_NO_ACTIVE_CYCLE` (existing exception, kept as is) · `409 CYCLE_DAY_ALREADY_COMPLETED` · `422 VALIDATION_EXCEPTION` · `422 CYCLE_DAY_NOT_IN_ACTIVE_CYCLE` · `422 ROUTINE_DAYS_MISMATCH` · `422 DAY_EXERCISE_NOT_IN_DAY` · `422 DUPLICATE_DAY_EXERCISE` |
 
 The routes are registered `->whereUuid('routine')`; `PUT` is gated by the Form
 Request's `authorize()`, which delegates to the Policy.
@@ -164,6 +167,25 @@ A **completed day** (a `completed` `TrainingSession` exists for that
 (`id`, `exercise_id`, `order`, prescription); any difference is `409
 CYCLE_DAY_ALREADY_COMPLETED`. Only pending days change.
 
+A slot that an `in_progress` session already logged sets on **can** be removed
+or swapped: the sets stay with their `exercise_id`, lose the `day_exercise_id`
+link, and the open session keeps running.
+
+**Guard order** (the first failing guard decides the response when a payload
+breaks several rules):
+
+1. Routine archived → `409 ROUTINE_ARCHIVED`.
+2. No active cycle → `422 ROUTINE_HAS_NO_ACTIVE_CYCLE`.
+3. A day id outside the active cycle → `422 CYCLE_DAY_NOT_IN_ACTIVE_CYCLE`;
+   an active-cycle day missing from the payload → `422 ROUTINE_DAYS_MISMATCH`.
+4. An exercise `id` that belongs to another day → `422 DAY_EXERCISE_NOT_IN_DAY`.
+5. The same catalogue exercise twice in a day (after adds and swaps) → `422
+   DUPLICATE_DAY_EXERCISE`.
+6. A completed day that differs from what is stored → `409
+   CYCLE_DAY_ALREADY_COMPLETED`.
+
+Shape errors (Form Request) always come first, as `422 VALIDATION_EXCEPTION`.
+
 ### 2.2 CLI
 
 Not applicable — no CLI commands.
@@ -189,12 +211,9 @@ Not applicable — no components affected.
 
 ## 4. Database
 
-Not applicable — no data or schema changes. Everything is written through the
-existing `routines`, `cycles`, `cycle_days` and `day_exercises` tables. Relevant
-constraints the Service must respect: `day_exercises` has
-`unique(cycle_day_id, order)`, so the edit first deletes removed/swapped rows,
-then moves surviving rows to temporary orders (`order + 1000`) before writing
-their final 1..n positions; `set_logs.day_exercise_id` is `nullOnDelete`.
+Not applicable — no data or schema changes; everything is written through the
+existing `routines`, `cycles`, `cycle_days` and `day_exercises` tables (the
+reorder and history constraints are covered in §9).
 
 ---
 
@@ -231,7 +250,8 @@ constants, not config.
 | Creating a routine | Only `POST /routines`: needs a complete athlete profile and an AI call; the AI picks the exercises | Also `POST /routines/manual`: complete athlete profile still required, but no AI: the user picks 1–7 days and their catalogue exercises; same archive-the-previous-active rule |
 | Editing a routine | Not possible ("en v1 la rutina no se edita") | `PUT /routines/{routine}` edits name, goal, day labels and each pending day's exercises on the active cycle |
 | Exercise removed or swapped with logged sets | Not applicable | Sets are kept with their `exercise_id`; `day_exercise_id` becomes null |
-| Archived routine | Read-only | Unchanged; a PUT is `409 ROUTINE_NOT_ACTIVE` |
+| Archived routine | Read-only | Unchanged; a PUT is `409 ROUTINE_ARCHIVED` |
+| Removing a slot an open session logged on | Not applicable | Allowed; the sets keep their `exercise_id` and lose the `day_exercise_id` link |
 | Completed day | Cannot be re-imported | Cannot be edited; must be echoed back unchanged in a PUT |
 | Next cycle | Cloned from the outgoing cycle | Unchanged code; it now clones the edited structure |
 | Routine with a number of days other than 5 | Not possible | Possible when created manually (1–7); `days_per_cycle` equals the day count and cycle N+1 clones those days |
@@ -245,11 +265,13 @@ constants, not config.
 
 *Feature tests under `tests/Feature/Routine/` (one file per endpoint) plus
 `tests/Unit/Routine/` for the Services. No AI provider is ever called — the
-suite asserts the agents are never invoked on these paths.*
+suite asserts the agents are never invoked on these paths. Cycle generation in
+TC-26/27 goes through `POST /api/v1/routines/{routine}/cycles` with the fake
+progression agent.*
 
 **TC-1:** Create a manual routine
 - **Given:** an authenticated user with a complete athlete profile and 3 catalogue exercises
-- **When:** `POST /api/v1/routines/manual` with 2 days and those exercises
+- **When:** `POST /api/v1/routines/manual` with `days_per_cycle` 2, 2 days and those exercises
 - **Expect:** `201`; `data.status = active`, `data.days_per_cycle = 2`; the cycle is `active` with 2 days, exercises in payload order, `rationale` empty; no agent was called.
 
 **TC-2:** Manual creation archives the previous active routine
@@ -258,12 +280,12 @@ suite asserts the agents are never invoked on these paths.*
 - **Expect:** the old routine is `archived` with `archived_at` set; exactly one active routine remains.
 
 **TC-3:** Focus muscle groups are derived
-- **Given:** a day with a chest and a triceps exercise plus one with no `primary_muscle_group`
+- **Given:** exercise Bench Press (`primary_muscle_group` chest), Triceps Pushdown (triceps), Cable Fly (chest) and a catalogue exercise with a null `primary_muscle_group`, all in one day in that order
 - **When:** the routine is created
-- **Expect:** the day's `focus_muscle_groups` are the distinct muscle groups of those exercises, in order, excluding the null one.
+- **Expect:** that day's `focus_muscle_groups` equals `["chest", "triceps"]` (distinct, in order, null excluded).
 
 **TC-4:** Create validation
-- **Given:** payloads with 0 days, 6 days, a day with no exercises, `rep_max < rep_min`, an unknown `exercise_id`, a missing `name`
+- **Given:** payloads with 0 days, 8 days, a day with no exercises, a day with 13 exercises, `rep_max < rep_min`, an unknown `exercise_id`, a missing `name`
 - **When:** `POST /api/v1/routines/manual`
 - **Expect:** `422 VALIDATION_EXCEPTION` with the matching `data.errors` keys each time; nothing persisted.
 
@@ -276,112 +298,127 @@ suite asserts the agents are never invoked on these paths.*
 - **When:** either endpoint without a token
 - **Expect:** `401 AUTHENTICATION_EXCEPTION`.
 
-**TC-7:** Rename and change goal
+**TC-7:** Profile required on manual creation
+- **Given:** a user without a complete athlete profile
+- **When:** `POST /api/v1/routines/manual`
+- **Expect:** `409 PROFILE_INCOMPLETE`; nothing persisted.
+
+**TC-8:** `days_per_cycle` consistency
+- **When:** create with `days_per_cycle` 3 but 2 or 4 days, or 0 or 8; update with a `days_per_cycle` different from the cycle's
+- **Expect:** `422 VALIDATION_EXCEPTION`.
+
+**TC-9:** Rename and change goal
 - **Given:** an active routine
 - **When:** `PUT` with a new `name` and `goal` and the cycle otherwise unchanged
 - **Expect:** `200`; the routine reflects both; cycle rows keep their uuids.
 
-**TC-8:** Add an exercise at a position
+**TC-10:** Add an exercise at a position
 - **Given:** a pending day with exercises A, B
 - **When:** `PUT` with the list A, N (no `id`), B
 - **Expect:** the day has A(1), N(2), B(3); A and B keep their uuids; N has an empty `rationale`.
 
-**TC-9:** Remove an exercise
+**TC-11:** Remove an exercise
 - **Given:** a pending day with A, B, C
 - **When:** `PUT` omitting B
 - **Expect:** the day has A(1), C(2); B's row is gone.
 
-**TC-10:** Reorder and change the prescription
+**TC-12:** Reorder and change the prescription
 - **Given:** a pending day with A, B
 - **When:** `PUT` with B, A and new `sets`/`rep_min`/`rep_max`/`rest_seconds`/`target_weight_kg` on both
 - **Expect:** orders swapped without a unique-constraint error; the new prescription is saved; `rationale` and `target_rpe` are kept.
 
-**TC-11:** Swap an exercise for another catalogue exercise
+**TC-13:** Null weight clears the target
+- **Given:** a pending day whose exercise A has `target_weight_kg` 60
+- **When:** `PUT` with A and `target_weight_kg` null
+- **Expect:** A's `target_weight_kg` is null in the response and in the database.
+
+**TC-14:** Swap an exercise for another catalogue exercise
 - **Given:** a pending day whose slot has `id` X for exercise A
 - **When:** `PUT` with `id` X and `exercise_id` of exercise B
 - **Expect:** X is deleted; a new row for B exists at the same position with a new uuid, empty `rationale` and null `target_rpe`.
 
-**TC-12:** History survives a removal or swap
-- **Given:** a slot with logged sets in a session
+**TC-15:** History survives a removal or swap
+- **Given:** a pending day with an `in_progress` session that logged sets on slot X (exercise A)
 - **When:** the slot is removed (and, in a second case, swapped) through `PUT`
-- **Expect:** every `SetLog` still exists with its original `exercise_id`; `day_exercise_id` is null; the exercise's history endpoint still returns them.
+- **Expect:** `200`; every `SetLog` still exists with its original `exercise_id`; `day_exercise_id` is null; the session is still `in_progress`; the exercise's history endpoint still returns the sets.
 
-**TC-13:** Archived routine is read-only
+**TC-16:** Archived routine is read-only
 - **Given:** an archived routine
 - **When:** `PUT`
-- **Expect:** `409 ROUTINE_NOT_ACTIVE`; nothing changed.
+- **Expect:** `409 ROUTINE_ARCHIVED`; nothing changed.
 
-**TC-14:** Routine without an active cycle
+**TC-17:** Routine without an active cycle
 - **Given:** an active routine whose latest cycle is `generating`
 - **When:** `PUT`
 - **Expect:** `422 ROUTINE_HAS_NO_ACTIVE_CYCLE`.
 
-**TC-15:** Completed day cannot change
+**TC-18:** Completed day cannot change
 - **Given:** a day with a `completed` session
-- **When:** `PUT` modifying that day's exercises or label
-- **Expect:** `409 CYCLE_DAY_ALREADY_COMPLETED`; the whole PUT is rolled back (including changes to other days).
+- **When:** `PUT` modifying that day's exercises (in one case) or only its `label` (in another), together with an edit to a pending day
+- **Expect:** `409 CYCLE_DAY_ALREADY_COMPLETED` in both cases; the whole PUT is rolled back, including the pending-day edit.
 - **And when:** the same PUT echoes the completed day unchanged
 - **Expect:** `200`, and the pending days are edited.
 
-**TC-16:** Day structure is fixed
+**TC-19:** Day structure is fixed
 - **Given:** an active cycle with 3 days
 - **When:** `PUT` omits a day → `422 ROUTINE_DAYS_MISMATCH`; sends a day id from another routine/cycle → `422 CYCLE_DAY_NOT_IN_ACTIVE_CYCLE`; sends an extra new day without `id` → `422 VALIDATION_EXCEPTION`.
 - **Expect:** nothing changed in any case.
 
-**TC-17:** Exercise id from another day
+**TC-20:** Exercise id from another day
 - **Given:** a payload placing a `day_exercise` uuid that belongs to day 2 inside day 1
 - **When:** `PUT`
 - **Expect:** `422 DAY_EXERCISE_NOT_IN_DAY`.
 
-**TC-18:** Duplicate exercise on edit
+**TC-21:** Duplicate exercise on edit
 - **When:** `PUT` leaves the same catalogue exercise twice in one day (including via add or swap)
 - **Expect:** `422 DUPLICATE_DAY_EXERCISE`; nothing changed.
 
-**TC-19:** Ownership
+**TC-22:** Ownership
 - **Given:** a routine owned by another user
 - **When:** `PUT`
 - **Expect:** `403 AUTHORIZATION_EXCEPTION`; unknown uuid → `404`.
 
-**TC-20:** Next cycle starts from the edited day
-- **Given:** a routine whose day 1 was edited through `PUT` (an exercise added, one swapped)
-- **When:** the next cycle is generated through the existing `CycleGenerateAction` with the fake progression agent
-- **Expect:** cycle 2's day 1 contains the edited exercises in the edited order; `CyclePlannerService` is unchanged.
-
-**TC-21:** Manual routine with a non-5 day count generates a next cycle
-- **Given:** manual routines with 3 days and with 7 days
-- **When:** the next cycle is generated
-- **Expect:** cycle 2 has the same 3 days.
-
-**TC-22:** Atomicity
-- **Given:** a payload that fails a guard after earlier days were already diffed
+**TC-23:** Guard precedence
+- **Given:** an archived routine, and separately an active routine whose payload both omits a day and repeats an exercise
 - **When:** `PUT`
-- **Expect:** no partial change is visible (single transaction).
+- **Expect:** the archived routine answers `409 ROUTINE_ARCHIVED` (not `ROUTINE_HAS_NO_ACTIVE_CYCLE`); the second answers `422 ROUTINE_DAYS_MISMATCH` (not `DUPLICATE_DAY_EXERCISE`).
 
-**TC-23:** Shared archive step
-- **Given:** `POST /routines` (AI, faked) and `POST /routines/manual`
-- **When:** each is called with an active routine present
-- **Expect:** both archive it identically (`RoutineActivationService` unit test + existing `StoreRoutineTest` still green).
+**TC-24:** Editing a logged slot in place keeps its link
+- **Given:** a pending day with an `in_progress` session that logged sets on slot X
+- **When:** `PUT` only changes X's `sets` and moves it to another position
+- **Expect:** `200`; X keeps its uuid and the sets keep `day_exercise_id = X`.
 
 **TC-25:** Recommendations of removed exercises
 - **Given:** an `active` recommendation for exercise A, and exercise A also in another day
 - **When:** `PUT` removes A from one day only → the recommendation stays; then removes A from the last day (or swaps it away)
 - **Expect:** the recommendation row is deleted only once A is gone from the whole cycle; recommendations of other exercises are untouched.
 
-**TC-26:** Profile required on manual creation
-- **Given:** a user without a complete athlete profile
-- **When:** `POST /api/v1/routines/manual`
-- **Expect:** `409 PROFILE_INCOMPLETE`; nothing persisted.
+**TC-26:** Next cycle starts from the edited day
+- **Given:** a routine whose day 1 was edited through `PUT` (an exercise added, one swapped)
+- **When:** `POST /api/v1/routines/{routine}/cycles` with the fake progression agent
+- **Expect:** `201`; cycle 2's day 1 contains the edited exercises in the edited order; `CyclePlannerService` is unchanged.
 
-**TC-27:** `days_per_cycle` consistency
-- **When:** create with `days_per_cycle` 3 but 2 or 4 days, or 0 or 8; update with a `days_per_cycle` different from the cycle's
-- **Expect:** `422 VALIDATION_EXCEPTION`.
+**TC-27:** Manual routines with a non-5 day count generate a next cycle
+- **Given:** one manual routine with 3 days and one with 7 days
+- **When:** `POST /api/v1/routines/{routine}/cycles` for each
+- **Expect:** cycle 2 has 3 days for the first routine and 7 days for the second, with the same labels and exercises.
 
-**TC-28:** Read-only flags
+**TC-28:** Atomicity
+- **Given:** a `PUT` that edits day 1 validly (adds an exercise) and makes day 2 repeat an exercise
+- **When:** `PUT`
+- **Expect:** `422 DUPLICATE_DAY_EXERCISE` and day 1 still has its original exercises.
+
+**TC-29:** Shared archive step
+- **Given:** `POST /routines` (AI, faked) and `POST /routines/manual`
+- **When:** each is called with an active routine present
+- **Expect:** both archive it identically (`RoutineActivationService` unit test + existing `StoreRoutineTest` still green).
+
+**TC-30:** Read-only flags
 - **Given:** a routine whose day 1 has a `completed` session and whose exercise X has logged sets
 - **When:** `GET /api/v1/routines/{routine}` (and the create/update responses)
 - **Expect:** day 1 `is_completed = true`, other days `false`; exercise X `has_logged_sets = true`, others `false`; the query count does not grow with the number of days/exercises.
 
-**TC-24:** OpenAPI
+**TC-31:** OpenAPI
 - **When:** `GET /docs/api.json` in `local`
 - **Expect:** both endpoints appear with the request body and `RoutineResource` response.
 
@@ -401,12 +438,14 @@ suite asserts the agents are never invoked on these paths.*
 | Swap semantics | Delete + create a new `day_exercises` row instead of updating `exercise_id` | An in-place update would leave `set_logs` rows pointing at a slot of a different exercise, corrupting history; delete lets `nullOnDelete` do the right thing. |
 | Completed days | Must be echoed back unchanged; a difference is `409 CYCLE_DAY_ALREADY_COMPLETED` | A whole-routine PUT includes every day, so completed days cannot simply be omitted; reuses the existing exception rather than silently ignoring edits. |
 | Row identity | Days/exercises identified by public uuid; array order = `order` | Matches existing route-binding and resource conventions; no client-side numbering. |
-| `order` uniqueness | Delete removed rows, offset survivors by +1000, then write final 1..n | `unique(cycle_day_id, order)` forbids intermediate duplicates during reorder. |
+| `order` uniqueness | Delete removed rows, offset survivors by +1000, then write final 1..n | `unique(cycle_day_id, order)` forbids intermediate duplicates during reorder; `set_logs.day_exercise_id` is `nullOnDelete`, which is what keeps history on delete. |
 | Derived/empty fields | `focus_muscle_groups` derived from exercises' `primary_muscle_group`; `rationale` `''`; `target_rpe` null for new rows | These columns are NOT NULL / AI-written; the user does not author them. |
 | Plan persistence on create | Build a `CyclePlanData` with `exerciseId` set and reuse `CycleDraftService::persist()` | The same writer as the AI path; no second way to insert days and exercises. |
-| Layers | `StoreManualRoutineController`/`UpdateRoutineController` → `RoutineCreateManualAction`/`RoutineUpdateAction` (transaction) → `ManualRoutinePlanService` (payload → plan, focus derivation), `RoutineEditService` (guards + diff), `RoutineActivationService` (archive current active) → `RoutineResource` | Matches the pipeline in `CLAUDE.md`; guards are `DomainException`s thrown from Services. |
-| New exceptions | `Exceptions/Routine/`: `RoutineDaysMismatchException` (422), `DuplicateDayExerciseException` (422), `DayExerciseNotInDayException` (422); reuse `Cycle\RoutineNotActiveException`, `Cycle\RoutineHasNoActiveCycleException`, `Cycle\CycleDayNotInActiveCycleException` (reset to 422 if currently 409 — check on implementation, otherwise keep its status), `Session\CycleDayAlreadyCompletedException` | Business rules, not validation rules; reuse where the meaning is identical. |
-| Concurrency | The Action locks the routine row (`lockForUpdate`) inside the transaction | Serializes a PUT against cycle generation / another PUT. |
+| Layers | `StoreManualRoutineController`/`UpdateRoutineController` → `RoutineManualCreateAction`/`RoutineUpdateAction` (transaction) → `ManualRoutinePlanService` (payload → plan, focus derivation), `RoutineEditService` (guards + diff), `RoutineActivationService` (archive current active) → `RoutineResource` | Matches the pipeline in `CLAUDE.md`; guards are `DomainException`s thrown from Services. |
+| New exceptions | `Exceptions/Routine/`: `RoutineArchivedException` (`ROUTINE_ARCHIVED`, 409), `RoutineDaysMismatchException` (422), `DuplicateDayExerciseException` (422), `DayExerciseNotInDayException` (422). Reused as is: `Cycle\RoutineHasNoActiveCycleException` (422), `Cycle\CycleDayNotInActiveCycleException` (422), `Session\CycleDayAlreadyCompletedException` (409) | Business rules, not validation rules; reuse where the meaning is identical. `Cycle\RoutineNotActiveException` is not reused: its message is about generating a cycle, so a dedicated archived-routine exception gives an accurate message. |
+| Guard order | State guards before structure guards, in the order listed in §2.1 | Confirmed: an archived routine has no active cycle, so checking state first keeps `ROUTINE_ARCHIVED` as its answer; the order also makes multi-error payloads deterministic. |
+| Open sessions | Removing or swapping a slot that an `in_progress` session logged sets on is allowed | Confirmed: keeps the ticket's rule that history is preserved (`nullOnDelete`); the open session keeps its sets but loses the link to that slot. |
+| Concurrency | The Action locks the routine row (`lockForUpdate`) inside the transaction | Serializes a PUT against cycle generation / another PUT. SQLite (the test database) does not enforce row locks, so there is no automated test; it is verified by code review on PostgreSQL. |
 | Request DTO | One `ManualRoutineData` (nested `ManualRoutineDayData` / `ManualRoutineExerciseData`) shared by both endpoints | The shape is identical apart from optional ids; avoids two parallel DTO trees. |
 | `hint` | Not part of the manual payload; stays null | Hint exists to steer the AI; unused here. |
 | Recommendations of removed exercises | `RoutineEditService` deletes the routine's `active` recommendation for an exercise that no longer appears anywhere in the edited cycle | Confirmed: delete the row (one per routine+exercise, recreated by the next analysis); no new status or migration, and no false "applied". |
@@ -420,17 +459,15 @@ suite asserts the agents are never invoked on these paths.*
 
 | # | Task | Definition of Done |
 |---|---|---|
-| 1 | Branch off `main`, commit this spec only, open the PR | Spec PR open; reviewed and approved before any code. |
-| 2 | Extract `RoutineActivationService::archiveCurrentActive()` and use it in `RoutineCreateAction` | `StoreRoutineTest` and `RoutineCreateActionTest` unchanged and green; unit test (TC-23). |
-| 3 | Create the three new `DomainException`s | Unit-level assertions of `errorCode` and status. |
-| 4 | `ManualRoutineData` (+ day/exercise DTOs) and `ManualRoutinePlanService` | Unit tests: payload → `CyclePlanData`, focus derivation, duplicate rejection (TC-3, TC-5). |
-| 5 | `StoreManualRoutineRequest`, `RoutineCreateManualAction`, `StoreManualRoutineController`, route `routines.manual.store` | TC-1, TC-2, TC-4, TC-5, TC-6 green. |
-| 6 | `RoutinePolicy::update` | Policy test; TC-19 prepared. |
-| 7 | `RoutineEditService` (guards, diff, order offset, focus recompute, completed-day comparison) | Unit tests for TC-8 to TC-18. |
-| 8 | `UpdateRoutineRequest`, `RoutineUpdateAction`, `UpdateRoutineController`, route `routines.update` | Feature tests TC-7 to TC-19, TC-22 green. |
-| 9 | Cycle propagation tests | TC-20 and TC-21 green with `CyclePlannerService` untouched. |
-| 9b | Recommendation cleanup in `RoutineEditService` | TC-25 green. |
-| 9c | `is_completed` / `has_logged_sets` on the resources | TC-28 green; existing resource tests still pass. |
-| 10 | Update `docs/product-context.md` (lines ~21, ~143, ~158, ~162 and the editable scope) | Statements match this spec; reviewed in the PR. |
-| 11 | Check Scramble output | TC-24; both endpoints documented with correct bodies. |
-| 12 | Run Pint, PHPStan and the narrow Pest runs, then `composer check`; loop the new tests several times to catch random-factory flakiness | `composer check` passes; pushed to the same PR after the spec is approved. |
+| 1 | Extract `RoutineActivationService::archiveCurrentActive()` and use it in `RoutineCreateAction` | `StoreRoutineTest` and `RoutineCreateActionTest` pass unchanged; unit test for the service (TC-29). |
+| 2 | Create the four new `DomainException`s | A unit test per exception asserts its `errorCode` and status: `ROUTINE_ARCHIVED` 409, `ROUTINE_DAYS_MISMATCH` 422, `DUPLICATE_DAY_EXERCISE` 422, `DAY_EXERCISE_NOT_IN_DAY` 422. |
+| 3 | `ManualRoutineData` (+ day/exercise DTOs) and `ManualRoutinePlanService` | Unit tests: payload → `CyclePlanData`, focus derivation, duplicate rejection (TC-3, TC-5). |
+| 4 | `StoreManualRoutineRequest`, `RoutineManualCreateAction`, `StoreManualRoutineController`, route `routines.manual.store` | TC-1, TC-2, TC-4, TC-5, TC-6, TC-7 and TC-8 (create cases) green. |
+| 5 | `RoutinePolicy::update` | Policy unit test: the owner is allowed and another user is denied. |
+| 6 | `RoutineEditService` (guards in §2.1 order, diff, order offset, focus recompute, completed-day comparison, recommendation cleanup) | Unit tests for TC-10 to TC-15, TC-18 to TC-21, TC-23, TC-24 and TC-25 green. |
+| 7 | `UpdateRoutineRequest`, `RoutineUpdateAction` (with `lockForUpdate`, see §9), `UpdateRoutineController`, route `routines.update` | Feature tests TC-6, TC-8 (update case), TC-9, TC-16, TC-17, TC-22 and TC-28 green; the Action contains the `lockForUpdate` call. |
+| 8 | Cycle propagation tests | TC-26 and TC-27 green with `CyclePlannerService` untouched (`git diff` shows no change to it). |
+| 9 | `is_completed` / `has_logged_sets` on the cycle resources | TC-30 green; existing resource tests still pass. |
+| 10 | Update `docs/product-context.md` | The lines saying the routine/cycle is not editable (~143 and ~162), the archive line (~21) and the out-of-v1 line (~158) now describe the editable scope; searching the file for "no se edita" finds nothing stale. |
+| 11 | Check Scramble output | TC-31 green; both endpoints documented with correct bodies. |
+| 12 | Quality gate | Pint and PHPStan clean; the new tests pass when looped 5 times; `composer check` passes. |
