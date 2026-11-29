@@ -55,6 +55,9 @@ propagates to every later cycle with no change to the planner.
 - Removing or swapping an exercise that already has logged sets keeps the
   history: `SetLog` rows survive with their `exercise_id`; `day_exercise_id`
   becomes `null` (`nullOnDelete`).
+- A manual routine takes part in the AI loop exactly like an AI-made one:
+  session analysis produces recommendations and cycle N+1 is progressed by
+  `CycleProgressionAgent`. No change to that code; it is covered by a test.
 - Extract the "archive the current active routine" step from
   `RoutineCreateAction` into `RoutineActivationService::archiveCurrentActive()`
   so both create Actions share it.
@@ -70,8 +73,10 @@ propagates to every later cycle with no change to the planner.
   than 7 days (the AI planner stays at exactly 5).
 - An archive endpoint and a delete endpoint: archiving stays an implicit effect
   of creating another routine (permanent, read-only); there is no deletion.
-- Editing `hint`, `rationale`, `target_rpe` or `focus_muscle_groups` directly
-  (focus is derived; rationale is not user-facing text to edit; RPE is kept).
+- Editing `hint`, `rationale`, `target_rpe`, `target_weight_kg` (after creation)
+  or `focus_muscle_groups` directly (focus is derived; rationale is not
+  user-facing text; RPE and the load belong to the AI progression once the
+  routine exists).
 - Editing a completed day or an archived routine.
 - A new `routine`/`cycle` template table, new migrations, new config or env
   vars.
@@ -83,8 +88,10 @@ propagates to every later cycle with no change to the planner.
 - The SPA (separate repository): the day-editing screen, the exercise picker
   and the manual-creation flow. The SPA keeps the whole routine as a local draft
   (days with at least one exercise each) and sends it in one request; the design
-  also needs a final "save routine" action and a `1` option in the day-count
-  selector (the API accepts 1–7).
+  also needs a final "save routine" action, a `1` option in the day-count
+  selector (the API accepts 1–7), and a read-only "Peso objetivo" on the
+  prescription sheet when editing (the field is only an optional input when
+  creating).
 - Multi-muscle catalogue filters and "suggested for the day's focus" in the
   picker: `GET /exercises` keeps its current `q` and single `muscle_group`
   filters; the SPA filters the rest client-side.
@@ -131,7 +138,11 @@ The client asks the user for the number of days first and sends it as
 field is optional and, when present, must equal the active cycle's day count
 (days are fixed). The array order of `days` and of `exercises` is the `order`
 (1-based).
-`target_weight_kg` is optional/nullable.
+`target_weight_kg` is an optional starting load, accepted **on create only**. On
+`PUT` it is prohibited (`422 VALIDATION_EXCEPTION` if sent): from the first
+session on, the AI owns the load through recommendations and cycle progression,
+so the server preserves the stored value of every existing exercise and gives a
+new one `null`.
 
 | Method | Path | Auth | Request | Response | Status codes |
 |---|---|---|---|---|---|
@@ -147,7 +158,7 @@ Request's `authorize()`, which delegates to the Policy.
 required list, 1–12; `exercise_id` required, `exists` in `exercises.uuid`;
 `sets` integer 1–10; `rep_min` integer 1–100; `rep_max` integer ≥ `rep_min`,
 ≤ 100; `rest_seconds` integer 0–600; `target_weight_kg` nullable numeric
-0–1000; on update `days[].id` required uuid and `exercises[].id` nullable
+0–1000 on create and `prohibited` on update; on update `days[].id` required uuid and `exercises[].id` nullable
 uuid. Whether an id belongs to the cycle/day is a business rule (Service), not
 validation. Duplicate day ids in one payload are rejected by `distinct`.
 
@@ -155,16 +166,16 @@ validation. Duplicate day ids in one payload are rejected by `distinct`.
 
 | Payload | Effect |
 |---|---|
-| Exercise with `id`, same `exercise_id` | The `day_exercises` row is updated in place (prescription, `order`). `rationale` and `target_rpe` are kept. |
-| Exercise with `id`, different `exercise_id` (swap) | The old row is deleted and a new row is created at that position (new uuid, empty `rationale`, `target_rpe` null). Sets logged against the old row keep their `exercise_id` and lose the `day_exercise_id` link. |
-| Exercise without `id` | A new row is created (empty `rationale`, `target_rpe` null). |
+| Exercise with `id`, same `exercise_id` | The `day_exercises` row is updated in place (`sets`, `rep_min`, `rep_max`, `rest_seconds`, `order`). `target_weight_kg`, `rationale` and `target_rpe` are kept. |
+| Exercise with `id`, different `exercise_id` (swap) | The old row is deleted and a new row is created at that position (new uuid, empty `rationale`, `target_weight_kg` and `target_rpe` null). Sets logged against the old row keep their `exercise_id` and lose the `day_exercise_id` link. |
+| Exercise without `id` | A new row is created (empty `rationale`, `target_weight_kg` and `target_rpe` null). |
 | Existing exercise absent from its day's list | The row is deleted (same history rule as a swap). |
 | Exercise no longer present anywhere in the edited cycle (removed or swapped away) | The routine's `active` `ExerciseRecommendation` for that exercise is deleted; a later session analysis recreates one if warranted. |
 | Day `label` changed | The label is updated; `focus_muscle_groups` is recomputed from the day's final exercises. |
 
 A **completed day** (a `completed` `TrainingSession` exists for that
 `cycle_day`) must be sent back unchanged — same `label`, same exercises
-(`id`, `exercise_id`, `order`, prescription); any difference is `409
+(`id`, `exercise_id`, `order`, `sets`, `rep_min`, `rep_max`, `rest_seconds`); any difference is `409
 CYCLE_DAY_ALREADY_COMPLETED`. Only pending days change.
 
 A slot that an `in_progress` session already logged sets on **can** be removed
@@ -254,6 +265,8 @@ constants, not config.
 | Removing a slot an open session logged on | Not applicable | Allowed; the sets keep their `exercise_id` and lose the `day_exercise_id` link |
 | Completed day | Cannot be re-imported | Cannot be edited; must be echoed back unchanged in a PUT |
 | Next cycle | Cloned from the outgoing cycle | Unchanged code; it now clones the edited structure |
+| AI recommendations and load progression | Apply to AI-made routines | Apply to manual routines too, with no code change; the user's starting load is optional and only set on create |
+| Target weight | Set by the AI planner | Optional starting value on manual create; not editable on `PUT` (preserved) |
 | Routine with a number of days other than 5 | Not possible | Possible when created manually (1–7); `days_per_cycle` equals the day count and cycle N+1 clones those days |
 | `days_per_cycle` | Always 5 | Chosen by the user for a manual routine (1–7) |
 | "Archive current active routine" | Inline in `RoutineCreateAction` | `RoutineActivationService::archiveCurrentActive()`, shared by both create Actions |
@@ -324,13 +337,13 @@ progression agent.*
 
 **TC-12:** Reorder and change the prescription
 - **Given:** a pending day with A, B
-- **When:** `PUT` with B, A and new `sets`/`rep_min`/`rep_max`/`rest_seconds`/`target_weight_kg` on both
-- **Expect:** orders swapped without a unique-constraint error; the new prescription is saved; `rationale` and `target_rpe` are kept.
+- **When:** `PUT` with B, A and new `sets`/`rep_min`/`rep_max`/`rest_seconds` on both
+- **Expect:** orders swapped without a unique-constraint error; the new prescription is saved; `target_weight_kg`, `rationale` and `target_rpe` are kept.
 
-**TC-13:** Null weight clears the target
-- **Given:** a pending day whose exercise A has `target_weight_kg` 60
-- **When:** `PUT` with A and `target_weight_kg` null
-- **Expect:** A's `target_weight_kg` is null in the response and in the database.
+**TC-13:** The load is not editable on update and is optional on create
+- **Given:** a pending day whose exercise A has `target_weight_kg` 60 (set by the AI progression), and a create payload with and without `target_weight_kg`
+- **When:** `PUT` includes `target_weight_kg` for A (one case) or omits it (another); `POST /routines/manual` once with a weight and once without
+- **Expect:** the first `PUT` answers `422 VALIDATION_EXCEPTION` with `data.errors.days.0.exercises.0.target_weight_kg`; the second answers `200` and A still has 60; create stores the given weight or null; a newly added or swapped exercise has null.
 
 **TC-14:** Swap an exercise for another catalogue exercise
 - **Given:** a pending day whose slot has `id` X for exercise A
@@ -422,6 +435,11 @@ progression agent.*
 - **When:** `GET /docs/api.json` in `local`
 - **Expect:** both endpoints appear with the request body and `RoutineResource` response.
 
+**TC-32:** A manual routine gets AI recommendations and progression
+- **Given:** a manual routine whose exercises have null `target_weight_kg` and empty `rationale`, with the session-analysis and progression agents faked
+- **When:** the user logs sets, completes the day (`POST /sessions/{session}/complete`), then calls `POST /routines/{routine}/cycles`
+- **Expect:** an `active` recommendation exists for each performed exercise; cycle 2 keeps the same exercises and the performed ones carry the AI's `target_weight_kg`; no error from null weights or empty rationales.
+
 ---
 
 ## 9. Technical Decisions
@@ -451,6 +469,8 @@ progression agent.*
 | Recommendations of removed exercises | `RoutineEditService` deletes the routine's `active` recommendation for an exercise that no longer appears anywhere in the edited cycle | Confirmed: delete the row (one per routine+exercise, recreated by the next analysis); no new status or migration, and no false "applied". |
 | Read-only flags | `is_completed` (day) and `has_logged_sets` (exercise) added to the cycle resources, computed with aggregate queries (`withExists` on sessions/set logs) | Confirmed: the design shows "Pendiente" and "Tiene series registradas" before saving; avoids discovering them via a 409. |
 | Empty days | Not allowed: at least 1 exercise per day on create and update | Confirmed: the SPA builds the whole routine as a draft and sends it once; avoids empty days breaking sessions and clones. |
+| Target weight | Optional on create; `prohibited` on `PUT`, where the stored value is preserved and new/swapped exercises get null | Confirmed: manual routines must still get AI recommendations and progression; the AI sets the load from the first session on, so a user-editable load would conflict with it. The pipeline already tolerates null loads (prompts omit them, `CyclePlanExerciseData::targetWeightKg` is nullable). |
+| AI loop for manual routines | No code change; verified by TC-32 | Session analysis and `CycleProgressionAgent` read the cycle's rows, not how the routine was created. |
 | Docs | Scramble infers from Form Requests/Resources; no annotations | Per `CLAUDE.md`. |
 
 ---
@@ -462,11 +482,11 @@ progression agent.*
 | 1 | Extract `RoutineActivationService::archiveCurrentActive()` and use it in `RoutineCreateAction` | `StoreRoutineTest` and `RoutineCreateActionTest` pass unchanged; unit test for the service (TC-29). |
 | 2 | Create the four new `DomainException`s | A unit test per exception asserts its `errorCode` and status: `ROUTINE_ARCHIVED` 409, `ROUTINE_DAYS_MISMATCH` 422, `DUPLICATE_DAY_EXERCISE` 422, `DAY_EXERCISE_NOT_IN_DAY` 422. |
 | 3 | `ManualRoutineData` (+ day/exercise DTOs) and `ManualRoutinePlanService` | Unit tests: payload → `CyclePlanData`, focus derivation, duplicate rejection (TC-3, TC-5). |
-| 4 | `StoreManualRoutineRequest`, `RoutineManualCreateAction`, `StoreManualRoutineController`, route `routines.manual.store` | TC-1, TC-2, TC-4, TC-5, TC-6, TC-7 and TC-8 (create cases) green. |
+| 4 | `StoreManualRoutineRequest`, `RoutineManualCreateAction`, `StoreManualRoutineController`, route `routines.manual.store` | TC-1, TC-2, TC-4, TC-5, TC-6, TC-7, TC-8 (create cases) and TC-13 (create case) green. |
 | 5 | `RoutinePolicy::update` | Policy unit test: the owner is allowed and another user is denied. |
 | 6 | `RoutineEditService` (guards in §2.1 order, diff, order offset, focus recompute, completed-day comparison, recommendation cleanup) | Unit tests for TC-10 to TC-15, TC-18 to TC-21, TC-23, TC-24 and TC-25 green. |
-| 7 | `UpdateRoutineRequest`, `RoutineUpdateAction` (with `lockForUpdate`, see §9), `UpdateRoutineController`, route `routines.update` | Feature tests TC-6, TC-8 (update case), TC-9, TC-16, TC-17, TC-22 and TC-28 green; the Action contains the `lockForUpdate` call. |
-| 8 | Cycle propagation tests | TC-26 and TC-27 green with `CyclePlannerService` untouched (`git diff` shows no change to it). |
+| 7 | `UpdateRoutineRequest`, `RoutineUpdateAction` (with `lockForUpdate`, see §9), `UpdateRoutineController`, route `routines.update` | Feature tests TC-6, TC-8 (update case), TC-9, TC-13 (update cases), TC-16, TC-17, TC-22 and TC-28 green; the Action contains the `lockForUpdate` call. |
+| 8 | Cycle propagation and AI-loop tests | TC-26, TC-27 and TC-32 green with `CyclePlannerService`, `CycleProgressionAgent` and `SessionAnalyzeAction` untouched (`git diff` shows no change to them). |
 | 9 | `is_completed` / `has_logged_sets` on the cycle resources | TC-30 green; existing resource tests still pass. |
 | 10 | Update `docs/product-context.md` | The lines saying the routine/cycle is not editable (~143 and ~162), the archive line (~21) and the out-of-v1 line (~158) now describe the editable scope; searching the file for "no se edita" finds nothing stale. |
 | 11 | Check Scramble output | TC-31 green; both endpoints documented with correct bodies. |
