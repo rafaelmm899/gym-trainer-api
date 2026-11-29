@@ -4,6 +4,8 @@ use App\Models\Cycle;
 use App\Models\CycleDay;
 use App\Models\DayExercise;
 use App\Models\Routine;
+use App\Models\SetLog;
+use App\Models\TrainingSession;
 use App\Models\User;
 use Illuminate\Support\Str;
 
@@ -149,4 +151,28 @@ it('returns the failed cycle so the client can offer a retry', function () {
     $this->actingAs($this->user)->getJson("/api/v1/routines/{$routine->uuid}")->assertOk()
         ->assertJsonPath('data.cycle.id', $failed->uuid)
         ->assertJsonPath('data.cycle.status', 'failed');
+});
+
+// manual-routine-spec.md TC-30
+it('flags completed days and exercises with logged sets without extra queries per row', function () {
+    $routine = trainingRoutineWithCycle($this->user)->load('cycle.cycleDays.dayExercises.exercise');
+    $day = $routine->cycle->cycleDays->first();
+    $slot = $day->dayExercises->first();
+
+    $request = fn () => $this->actingAs($this->user)->getJson("/api/v1/routines/{$routine->uuid}");
+
+    $before = countQueries(fn () => $request()->assertOk());
+
+    $session = TrainingSession::factory()->for($this->user)->for($routine)->completed()->planned($day)->create();
+    SetLog::factory()->for($session, 'session')->for($slot->exercise, 'exercise')->create(['day_exercise_id' => $slot->id]);
+
+    $response = $request();
+
+    $response->assertOk()
+        ->assertJsonPath('data.cycle.days.0.is_completed', true)
+        ->assertJsonPath('data.cycle.days.1.is_completed', false)
+        ->assertJsonPath('data.cycle.days.0.exercises.0.has_logged_sets', true)
+        ->assertJsonPath('data.cycle.days.0.exercises.1.has_logged_sets', false);
+
+    expect(countQueries(fn () => $request()))->toBe($before);
 });

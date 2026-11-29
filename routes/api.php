@@ -15,7 +15,9 @@ use App\Http\Controllers\Profile\UpdateAthleteProfileController;
 use App\Http\Controllers\Recommendation\ListRoutineRecommendationsController;
 use App\Http\Controllers\Routine\ListRoutinesController;
 use App\Http\Controllers\Routine\ShowRoutineController;
+use App\Http\Controllers\Routine\StoreManualRoutineController;
 use App\Http\Controllers\Routine\StoreRoutineController;
+use App\Http\Controllers\Routine\UpdateRoutineController;
 use App\Http\Controllers\Session\CompleteTrainingSessionController;
 use App\Http\Controllers\Session\DeleteTrainingSessionController;
 use App\Http\Controllers\Session\ListTrainingSessionsController;
@@ -46,6 +48,16 @@ Route::middleware('auth:sanctum')->group(function (): void {
 
     // Routines: the Form Request delegates authorization to RoutinePolicy.
     Route::post('routines', StoreRoutineController::class)->name('routines.store');
+
+    // Manual routines: the whole routine is built by hand, no AI call. The Form
+    // Request delegates authorization to RoutinePolicy::create. PUT replaces the
+    // whole routine on its active cycle and delegates to RoutinePolicy::update;
+    // whether the routine is archived or has a completed day is a business guard
+    // (409), not an authorization concern.
+    Route::post('routines/manual', StoreManualRoutineController::class)->name('routines.manual.store');
+    Route::put('routines/{routine}', UpdateRoutineController::class)
+        ->whereUuid('routine')
+        ->name('routines.update');
 
     // Reads: the list is scoped to the caller (no Policy); the detail route
     // binds {routine} by uuid and gates on RoutinePolicy::view.

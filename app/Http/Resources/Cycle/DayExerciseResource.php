@@ -24,10 +24,14 @@ class DayExerciseResource extends JsonResource
             'sets' => $this->sets,
             'rep_min' => $this->rep_min,
             'rep_max' => $this->rep_max,
-            'target_weight_kg' => (float) $this->target_weight_kg,
+            'target_weight_kg' => $this->target_weight_kg !== null ? (float) $this->target_weight_kg : null,
             'target_rpe' => $this->target_rpe !== null ? (float) $this->target_rpe : null,
             'rest_seconds' => $this->rest_seconds,
             'rationale' => $this->rationale,
+            'has_logged_sets' => $this->when(
+                array_key_exists('has_logged_sets', $this->resource->getAttributes()),
+                fn (): bool => (bool) $this->resource->getAttribute('has_logged_sets'),
+            ),
             'previous' => $this->whenLoaded('previous', fn (): array => [
                 'session_id' => $this->previous->sessionId,
                 'started_at' => $this->previous->startedAt->toIso8601String(),

@@ -7,9 +7,11 @@ use App\Models\Concerns\HasPublicUuid;
 use Carbon\CarbonImmutable;
 use Database\Factories\DayExerciseFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
  * The prescription of one exercise within a cycle day: how much volume and
@@ -52,6 +54,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @method static \Illuminate\Database\Eloquent\Builder<static>|DayExercise whereUpdatedAt($value)
  * @method static \Illuminate\Database\Eloquent\Builder<static>|DayExercise whereUuid($value)
  *
+ * @property-read Collection<int, SetLog> $setLogs
+ * @property-read int|null $set_logs_count
+ *
  * @mixin \Eloquent
  */
 #[Fillable(['exercise_id', 'order', 'sets', 'rep_min', 'rep_max', 'target_weight_kg', 'target_rpe', 'rest_seconds', 'rationale'])]
@@ -89,5 +94,13 @@ class DayExercise extends Model
     public function exercise(): BelongsTo
     {
         return $this->belongsTo(Exercise::class);
+    }
+
+    /**
+     * @return HasMany<SetLog, $this>
+     */
+    public function setLogs(): HasMany
+    {
+        return $this->hasMany(SetLog::class);
     }
 }

@@ -46,6 +46,9 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @method static \Illuminate\Database\Eloquent\Builder<static>|CycleDay whereUpdatedAt($value)
  * @method static \Illuminate\Database\Eloquent\Builder<static>|CycleDay whereUuid($value)
  *
+ * @property-read Collection<int, TrainingSession> $trainingSessions
+ * @property-read int|null $training_sessions_count
+ *
  * @mixin \Eloquent
  */
 #[Fillable(['order', 'label', 'focus_muscle_groups', 'rationale', 'progression_state'])]
@@ -71,6 +74,14 @@ class CycleDay extends Model
     public function cycle(): BelongsTo
     {
         return $this->belongsTo(Cycle::class);
+    }
+
+    /**
+     * @return HasMany<TrainingSession, $this>
+     */
+    public function trainingSessions(): HasMany
+    {
+        return $this->hasMany(TrainingSession::class);
     }
 
     /**
